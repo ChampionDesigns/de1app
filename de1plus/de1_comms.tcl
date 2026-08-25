@@ -284,6 +284,7 @@ proc de1_connect_handler { handle address name} {
 		set dothis 1
 		if {$dothis == 1} {
 			de1_enable_temp_notifications
+			de1_enable_bengleshotsample_notifications ;# Additive: 0xA013 (no-op on a stock DE1)
 
 			if {[info exists ::de1(first_connection_was_made)] != 1} {
 				# on app startup, wake the machine up
@@ -754,6 +755,28 @@ proc de1_enable_temp_notifications {} {
 		return
 	}
 	userdata_append "enable de1 temp notifications" [list de1_comm  enable "ShotSample"] 1
+}
+
+# Additive BLE: subscribe to the Bengle high-resolution shot sample
+# characteristic (BengleShotSample, 0xA013).  Only a Bengle exposes it; a stock
+# DE1 does not, so we must NOT enqueue the enable there.  The enable is vital,
+# and on a stock DE1 de1_ble would throw on the unset ::cinstance(0xA013); the
+# vital-retry path then re-runs it every 500ms WITHOUT advancing the FIFO,
+# permanently stalling the whole BLE command queue (blocking the version/state
+# reads, profile/MMR writes, etc.).  Gate on the discovered characteristic
+# instance -- discovery populates ::cinstance for present characteristics before
+# this connect-time enable runs (the temp/state enables rely on the same).
+proc de1_enable_bengleshotsample_notifications {} {
+	::comms::msg -NOTICE de1_enable_bengleshotsample_notifications
+	if {[ifexists ::sinstance($::de1(suuid))] == ""} {
+		::comms::msg -DEBUG "DE1 not connected, cannot enable BengleShotSample notifications"
+		return
+	}
+	if {![info exists ::cinstance($::de1(cuuid_13))]} {
+		::comms::msg -DEBUG "BengleShotSample (0xA013) not present on this machine (stock DE1); skipping enable"
+		return
+	}
+	userdata_append "enable de1 bengleshotsample notifications" [list de1_comm  enable "BengleShotSample"] 1
 }
 
 # status changes
@@ -1266,6 +1289,21 @@ proc set_steam_flow {desired_flow} {
 	mmr_write "set_steam_flow" "803828" "04" [zero_pad [int_to_hex $desired_flow] 2]
 }
 
+# Milk auto-stop target in C (stored on firmware as C*10). 0 disables.
+# Gated and clamped to match the reaprime/decaid contract for this register
+# (TargetMilkTemp 0x008038A8, raw 0..850).
+proc set_target_milk_temp {temp_c} {
+	if {[is_bengle_model] != 1} {
+		return
+	}
+	set raw [expr {int(round($temp_c * 10))}]
+	if {$raw < 0}   { set raw 0 }
+	if {$raw > 850} { set raw 850 }
+	::comms::msg -NOTICE set_target_milk_temp "'$temp_c' (raw $raw)"
+	remove_matching_ble_queue_entries {^MMR set_target_milk_temp}
+	mmr_write "set_target_milk_temp" "8038A8" "04" [zero_pad [long_to_little_endian_hex $raw] 2]
+}
+
 proc send_refill_kit_override {} {
 	if {$::settings(refill_kit_override) == 0} {
 		set_refill_kit_present 0
@@ -1644,6 +1682,13 @@ proc de1_send_steam_hotwater_settings { {temporarily_disable_steam 0} } {
 
 	# only works on Bengle
 	set_cupwarmer_temperature $::settings(cupwarmer_temp)
+
+	# Milk temp auto-stop: write the target, or 0 to disable.
+	if {[ifexists ::settings(steam_stop_mode)] eq "temp"} {
+		set_target_milk_temp $::settings(target_milk_temp)
+	} else {
+		set_target_milk_temp 0
+	}
 	
 }
 
