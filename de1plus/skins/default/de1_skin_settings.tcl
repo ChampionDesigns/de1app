@@ -1096,14 +1096,32 @@ catch {
 		add_de1_button "settings_3" {say [translate {Descale}] $::settings(sound_button_in); set_next_page off descale_prepare; page_show descale_prepare;} 1910 310 2540 510
 	 
 add_de1_text "settings_3" 1304 750 -text [translate "Firmware"] -font Helv_10_bold -fill "#7f879a" -justify "left" -anchor "nw"
-	# firmware update
-	add_de1_variable "settings_3" 1960 926 -text "" -width [rescale_x_skin 1000] -font Helv_10_bold -fill "#FFFFFF" -justify "center" -anchor "center" -textvariable {[check_firmware_update_is_available][translate $::de1(firmware_update_button_label)]} 
-	#add_de1_variable "settings_3" 1960 964 -font Helv_8 -fill "#FFFFFF" -anchor "center" -width 500 -justify "center" -textvariable {[firmware_uploaded_label]} 
-	#add_de1_button "settings_3" {start_firmware_update} 1280 820 2540 1020
-	add_de1_button "settings_3" {set ::de1(in_fw_update_mode) 1; page_to_show_when_off firmware_update_1} 1280 850 2540 1020
+	# firmware update. On a Bengle the card is narrowed so the Lighting
+	# card fits beside it; a DE1 keeps the full width it has today.
+	if {[is_bengle_model]} {
+		add_de1_variable "settings_3" 1595 926 -text "" -width [rescale_y_skin 600] -font Helv_8_bold -fill "#FFFFFF" -justify "center" -anchor "center" -textvariable {[check_firmware_update_is_available][translate $::de1(firmware_update_button_label)]}
+		add_de1_button "settings_3" {set ::de1(in_fw_update_mode) 1; page_to_show_when_off firmware_update_1} 1280 850 1910 1020
+
+	} else {
+		add_de1_variable "settings_3" 1960 926 -text "" -width [rescale_x_skin 1000] -font Helv_10_bold -fill "#FFFFFF" -justify "center" -anchor "center" -textvariable {[check_firmware_update_is_available][translate $::de1(firmware_update_button_label)]} 
+		#add_de1_variable "settings_3" 1960 964 -font Helv_8 -fill "#FFFFFF" -anchor "center" -width 500 -justify "center" -textvariable {[firmware_uploaded_label]} 
+		#add_de1_button "settings_3" {start_firmware_update} 1280 820 2540 1020
+		add_de1_button "settings_3" {set ::de1(in_fw_update_mode) 1; page_to_show_when_off firmware_update_1} 1280 850 2540 1020
 	
+	}
 	# hidden button to force a firmware update even if it is currently disabled.
 	add_de1_button "settings_3" {set ::settings(force_fw_update) 1; set ::de1(in_fw_update_mode) 1; page_to_show_when_off firmware_update_1} 1280 750 1800 810
+
+	# Lighting card (Bengle only) — sits in the right half, mirrors the Firmware card's position.
+	# settings_3.png draws ONE wide purple card for Firmware; we overlay a
+	# narrow grey strip to visually split it into two cards, matching the
+	# Clean/Descale pattern above.
+	if {[is_bengle_model]} {
+		dui add canvas_item rect settings_3 1895 830 1915 1030 -fill "#ededfa" -outline ""
+		add_de1_text "settings_3" 1934 750 -text [translate "Lighting"] -font Helv_10_bold -fill "#7f879a" -justify "left" -anchor "nw"
+		add_de1_text "settings_3" 2225 926 -text [translate "Colour & brightness"] -font Helv_8_bold -fill "#FFFFFF" -justify "center" -anchor "center"
+		add_de1_button "settings_3" {::led::open_picker} 1910 850 2540 1020
+	}
 
 
 # app update
@@ -2508,3 +2526,500 @@ proc flush_log_loop {} {
 
 #after 2 show_settings decent_login
 #after 2 show_settings email_support
+
+########################################
+# LED colour picker sub-page (Bengle only)
+# Reached from settings_3 "Lighting" card. Lets the user set front/rear
+# strip colours independently for the awake and sleep states.
+########################################
+
+if {[is_bengle_model]} {
+
+	# --- ephemeral UI state ---------------------------------------------------
+	set ::led::brightness   100   ;# slider 0-100, mirrors V of currently-edited colour
+	set ::led::wheel_hue    0     ;# 0-360
+	set ::led::wheel_sat    0     ;# 0-1
+	array set ::led::swatch_item {}  ;# "awake_front" → canvas item id, etc
+	set ::led::puck_item    0
+	set ::led::wheel_cx     690   ;# centre, canvas coords
+	set ::led::wheel_cy     820
+	set ::led::wheel_r      370
+	set ::led::wheel_img    ""    ;# populated lazily on first show
+	set ::led::wheel_canvas_item ""  ;# canvas id of the image item hosting the wheel
+	set ::led::_commit_after ""
+	set ::led::_save_after ""   ;# debounce handle for save_settings
+	set ::led::_suppress_brightness_cmd 0
+	set ::led::_dirty 0         ;# 1 if any settings(...) write has happened since last save
+	set ::led::active_pair_box ""     ;# canvas id of the accent outline around the edited swatch pair
+	set ::led::edit_underline  ""     ;# pill under the selected awake/sleep label
+	set ::led::target_underline ""    ;# pill under the selected front/rear/both label
+	array set ::led::off_indicator {} ;# canvas ids of the "OFF" badges over each swatch
+	set ::led::presets [list "#000000" "#FFFFFF" "#FFB266" "#FF2020" "#20D020" "#2060FF"]
+
+	# --- rendering ------------------------------------------------------------
+
+	# Build the HSV colour wheel into a Tk photo image. Renders at V=1;
+	# brightness is applied separately via the slider. Runs once, lazily.
+	proc ::led::_build_wheel_image {} {
+		if {$::led::wheel_img ne ""} { return }
+		# Cap at 400 physical pixels — larger sizes balloon render time past ~3s.
+		# Tk scales the image up to the wheel's canvas-unit footprint, with some
+		# blockiness at high-DPI. Acceptable for a first release.
+		set px [rescale_x_skin [expr {$::led::wheel_r * 2}]]
+		if {$px > 400} { set px 400 }
+		if {$px < 200} { set px 200 }
+		set img [image create photo -width $px -height $px]
+		set c [expr {$px / 2.0}]
+		set rmax [expr {$c - 1}]
+		set rmax2 [expr {$rmax * $rmax}]
+		# Wheel corner-fill matches the white content card the wheel sits on,
+		# so the square image frame visually disappears.
+		set bg "white"
+		# Render row by row, commit with a single -to rectangle put per row.
+		for {set y 0} {$y < $px} {incr y} {
+			set row [list]
+			set dy [expr {$y - $c + 0.5}]
+			for {set x 0} {$x < $px} {incr x} {
+				set dx [expr {$x - $c + 0.5}]
+				set d2 [expr {$dx*$dx + $dy*$dy}]
+				if {$d2 > $rmax2} {
+					lappend row $bg
+				} else {
+					set dist [expr {sqrt($d2)}]
+					set ang  [expr {atan2($dy, $dx) * 57.29577951308232}]
+					if {$ang < 0} { set ang [expr {$ang + 360}] }
+					set sat [expr {$dist / $rmax}]
+					lappend row [::led::hsv_to_hex $ang $sat 1.0]
+				}
+			}
+			$img put [list $row] -to 0 $y
+		}
+		set ::led::wheel_img $img
+	}
+
+	# --- colour computations --------------------------------------------------
+
+	# Current hex being painted onto the target LEDs, based on wheel+brightness.
+	proc ::led::_current_preview_hex {} {
+		set v [expr {$::led::brightness / 100.0}]
+		return [::led::hsv_to_hex $::led::wheel_hue $::led::wheel_sat $v]
+	}
+
+	# Setting name for a given state / strip, e.g. (awake, front) → led_front_awake_colour
+	proc ::led::_setting_name {state strip} {
+		return "led_${strip}_${state}_colour"
+	}
+
+	# Write `hex` into the settings vars for the currently-edited state and
+	# the currently-selected target (front / rear / both).
+	proc ::led::_store_edited_colour {hex} {
+		set state $::led::editing_state
+		set target $::settings(led_target_mode)
+		if {$target eq "front" || $target eq "both"} {
+			set ::settings([::led::_setting_name $state front]) $hex
+		}
+		if {$target eq "rear" || $target eq "both"} {
+			set ::settings([::led::_setting_name $state rear]) $hex
+		}
+		set ::led::_dirty 1
+	}
+
+	# --- UI update helpers ----------------------------------------------------
+
+	proc ::led::_update_swatches {} {
+		foreach state {awake sleep} {
+			foreach strip {front rear} {
+				set key "${state}_${strip}"
+				set hex $::settings([::led::_setting_name $state $strip])
+				if {[info exists ::led::swatch_item($key)]} {
+					.can itemconfigure $::led::swatch_item($key) -fill $hex
+				}
+				# Show an "OFF" badge over swatches whose stored colour is
+				# black — makes brightness=0 unambiguous when the puck
+				# could still be at an arbitrary hue position.
+				if {[info exists ::led::off_indicator($key)]} {
+					set txt [expr {[string equal -nocase $hex "#000000"] ? [translate "OFF"] : ""}]
+					.can itemconfigure $::led::off_indicator($key) -text $txt
+				}
+			}
+		}
+	}
+
+	proc ::led::_update_puck {} {
+		if {$::led::puck_item == 0} { return }
+		set rad [expr {$::led::wheel_sat * $::led::wheel_r}]
+		set ang [expr {$::led::wheel_hue * 0.017453292519943295}]
+		set x [expr {$::led::wheel_cx + $rad * cos($ang)}]
+		set y [expr {$::led::wheel_cy + $rad * sin($ang)}]
+		set px [rescale_x_skin [expr {$x - 28}]]
+		set py [rescale_y_skin [expr {$y - 28}]]
+		set px2 [rescale_x_skin [expr {$x + 28}]]
+		set py2 [rescale_y_skin [expr {$y + 28}]]
+		.can coords $::led::puck_item $px $py $px2 $py2
+	}
+
+	# Load the currently-edited state's colour into the wheel puck + slider.
+	# Uses the "target" mode to decide which LED to track — front by default,
+	# or rear if target is rear, or the front colour if target is both.
+	proc ::led::_sync_controls_from_settings {} {
+		set state $::led::editing_state
+		set strip front
+		if {$::settings(led_target_mode) eq "rear"} { set strip rear }
+		set hex $::settings([::led::_setting_name $state $strip])
+		lassign [::led::hex_to_hsv $hex] h s v
+		# When v is 0 (black) the hex contains no hue/saturation information,
+		# so don't overwrite the puck position — let it keep wherever the user
+		# last placed it. Only the brightness slider moves to 0.
+		if {$v > 0.001} {
+			set ::led::wheel_hue $h
+			set ::led::wheel_sat $s
+		}
+		set ::led::_suppress_brightness_cmd 1
+		set ::led::brightness [expr {int(round($v * 100))}]
+		set ::led::_suppress_brightness_cmd 0
+		::led::_update_puck
+	}
+
+	# --- commit (MMR write) ---------------------------------------------------
+
+	# Push the currently-edited colour to the physical LEDs.
+	# While the picker is open we push whatever colour the user is editing,
+	# regardless of machine state, so they can judge the sleep colour while
+	# the machine is awake.
+	proc ::led::_commit_current {} {
+		set hex [::led::_current_preview_hex]
+		::led::write_target $::settings(led_target_mode) $hex
+	}
+
+	# Debounced commit — used during slider/wheel drags.
+	# Guarded on picker_active so stray events (e.g. a queued ButtonRelease
+	# landing after the user navigates away) can't arm a stale timer.
+	proc ::led::_schedule_commit {} {
+		if {!$::led::picker_active} { return }
+		if {$::led::_commit_after ne ""} {
+			after cancel $::led::_commit_after
+		}
+		# Timer body re-checks picker_active in case `after cancel` raced
+		# with dispatch and the body still fires after picker_exit.
+		set ::led::_commit_after [after 120 {
+			set ::led::_commit_after ""
+			if {$::led::picker_active} { ::led::_commit_current }
+		}]
+		::led::_schedule_save
+	}
+
+	# Debounced settings save — protects edits if the app dies before Back.
+	# Re-scheduled on every edit, so only fires after ~3s of inactivity.
+	proc ::led::_schedule_save {} {
+		if {!$::led::picker_active} { return }
+		if {$::led::_save_after ne ""} {
+			after cancel $::led::_save_after
+		}
+		set ::led::_save_after [after 3000 {set ::led::_save_after ""; save_settings; ::led::push_all_stored; set ::led::_dirty 0}]
+	}
+
+	# --- event handlers -------------------------------------------------------
+
+	# px, py: widget pixel coords (from %x %y). commit=1 on release.
+	proc ::led::on_wheel_input {px py commit} {
+		# Ignore stray events that land after the user has navigated away.
+		if {!$::led::picker_active} { return }
+		set x [dui platform unscale_x $px]
+		set y [dui platform unscale_y $py]
+		set dx [expr {$x - $::led::wheel_cx}]
+		set dy [expr {$y - $::led::wheel_cy}]
+		set dist [expr {sqrt($dx*$dx + $dy*$dy)}]
+		if {$dist > $::led::wheel_r} {
+			set dx [expr {$dx * $::led::wheel_r / $dist}]
+			set dy [expr {$dy * $::led::wheel_r / $dist}]
+			set dist $::led::wheel_r
+		}
+		set ang [expr {atan2($dy, $dx) * 57.29577951308232}]
+		if {$ang < 0} { set ang [expr {$ang + 360}] }
+		set ::led::wheel_hue $ang
+		set ::led::wheel_sat [expr {$dist / double($::led::wheel_r)}]
+		::led::_update_puck
+		set hex [::led::_current_preview_hex]
+		::led::_store_edited_colour $hex
+		::led::_update_swatches
+		if {$commit} {
+			::led::_commit_current
+		} else {
+			::led::_schedule_commit
+		}
+	}
+
+	proc ::led::on_brightness_change {val} {
+		if {$::led::_suppress_brightness_cmd} { return }
+		# Ignore trailing Scale-widget -command callbacks that fire after
+		# the user has navigated away from the picker.
+		if {!$::led::picker_active} { return }
+		set hex [::led::_current_preview_hex]
+		::led::_store_edited_colour $hex
+		::led::_update_swatches
+		::led::_schedule_commit
+	}
+
+	proc ::led::set_editing {state} {
+		set ::led::editing_state $state
+		::led::_sync_controls_from_settings
+		::led::_update_toggle_visuals
+		::led::_commit_current   ;# preview whatever state is now being edited
+	}
+
+	proc ::led::set_target {target} {
+		set ::settings(led_target_mode) $target
+		set ::led::_dirty 1   ;# led_target_mode is persisted; ensure save runs
+		::led::_sync_controls_from_settings
+		::led::_update_toggle_visuals
+		::led::_commit_current   ;# newly-targeted LED picks up the preview
+		::led::_schedule_save
+	}
+
+	proc ::led::apply_preset {hex} {
+		lassign [::led::hex_to_hsv $hex] h s v
+		set ::led::wheel_hue $h
+		set ::led::wheel_sat $s
+		set ::led::_suppress_brightness_cmd 1
+		set ::led::brightness [expr {int(round($v * 100))}]
+		set ::led::_suppress_brightness_cmd 0
+		::led::_update_puck
+		::led::_store_edited_colour $hex
+		::led::_update_swatches
+		::led::_commit_current
+		::led::_schedule_save
+	}
+
+	# --- toggle visuals -------------------------------------------------------
+
+	# The Awake/Sleep and Front/Rear/Both toggles are plain text items whose
+	# fill colour we flip to show which option is selected. Item IDs are
+	# captured at page creation time.
+	array set ::led::toggle_item {}
+	set ::led::_sel_fill   "#2d3046"   ;# selected (dark)
+	set ::led::_unsel_fill "#8c8d96"   ;# unselected (grey)
+
+	# Positions for the two toggle-underline pills, keyed by selection.
+	# Centred under each label at y=455-470, ±70 px wide.
+	array set ::led::_edit_pill_pos {
+		awake {190 455 330 470}
+		sleep {430 455 570 470}
+	}
+	array set ::led::_target_pill_pos {
+		front {1450 455 1590 470}
+		rear  {1690 455 1830 470}
+		both  {1930 455 2070 470}
+	}
+	# Bounds of the active-pair highlight box, keyed by editing state.
+	# Surrounds the two swatches for the edited state with a 20-px margin.
+	array set ::led::_active_box_pos {
+		awake {1480 705 2260 915}
+		sleep {1480 1075 2260 1285}
+	}
+
+	proc ::led::_update_toggle_visuals {} {
+		foreach k {awake sleep} {
+			if {[info exists ::led::toggle_item(edit_$k)]} {
+				.can itemconfigure $::led::toggle_item(edit_$k) -fill \
+					[expr {$::led::editing_state eq $k ? $::led::_sel_fill : $::led::_unsel_fill}]
+			}
+		}
+		foreach k {front rear both} {
+			if {[info exists ::led::toggle_item(tgt_$k)]} {
+				.can itemconfigure $::led::toggle_item(tgt_$k) -fill \
+					[expr {$::settings(led_target_mode) eq $k ? $::led::_sel_fill : $::led::_unsel_fill}]
+			}
+		}
+		# Move the underline pills under the selected labels. Defensive —
+		# an unexpected value in editing_state / led_target_mode (e.g. from a
+		# migrated settings file) shouldn't abort the whole proc.
+		if {$::led::edit_underline ne "" && [info exists ::led::_edit_pill_pos($::led::editing_state)]} {
+			set p $::led::_edit_pill_pos($::led::editing_state)
+			.can coords $::led::edit_underline \
+				[rescale_x_skin [lindex $p 0]] [rescale_y_skin [lindex $p 1]] \
+				[rescale_x_skin [lindex $p 2]] [rescale_y_skin [lindex $p 3]]
+		}
+		if {$::led::target_underline ne "" && [info exists ::led::_target_pill_pos($::settings(led_target_mode))]} {
+			set p $::led::_target_pill_pos($::settings(led_target_mode))
+			.can coords $::led::target_underline \
+				[rescale_x_skin [lindex $p 0]] [rescale_y_skin [lindex $p 1]] \
+				[rescale_x_skin [lindex $p 2]] [rescale_y_skin [lindex $p 3]]
+		}
+		# Move the active-pair highlight box around the currently-edited swatches.
+		if {$::led::active_pair_box ne "" && [info exists ::led::_active_box_pos($::led::editing_state)]} {
+			set p $::led::_active_box_pos($::led::editing_state)
+			.can coords $::led::active_pair_box \
+				[rescale_x_skin [lindex $p 0]] [rescale_y_skin [lindex $p 1]] \
+				[rescale_x_skin [lindex $p 2]] [rescale_y_skin [lindex $p 3]]
+		}
+	}
+
+	# --- page entry / exit ----------------------------------------------------
+
+	proc ::led::picker_enter {} {
+		::led::_build_wheel_image
+		if {$::led::wheel_img ne "" && $::led::wheel_canvas_item ne ""} {
+			.can itemconfigure $::led::wheel_canvas_item -image $::led::wheel_img
+		}
+		# Defensive reset — if a previous session was torn down abnormally
+		# without running picker_exit, _dirty could leak as 1.
+		set ::led::_dirty 0
+		set ::led::picker_active 1
+		set ::led::editing_state "awake"
+		::led::_sync_controls_from_settings
+		::led::_update_swatches
+		::led::_update_toggle_visuals
+	}
+
+	# Idempotent — safe to call from any exit path, including tab switches
+	# and re-entry. If the picker wasn't active, does nothing.
+	proc ::led::picker_exit {} {
+		if {!$::led::picker_active} { return }
+		set ::led::picker_active 0
+		if {$::led::_commit_after ne ""} {
+			after cancel $::led::_commit_after
+			set ::led::_commit_after ""
+		}
+		if {$::led::_save_after ne ""} {
+			after cancel $::led::_save_after
+			set ::led::_save_after ""
+		}
+		# Persist edits and push all 4 stored colours to firmware. The
+		# firmware will immediately apply the correct pair for its current
+		# state, replacing any live-preview colour the picker was showing.
+		if {$::led::_dirty} {
+			set ::led::_dirty 0
+			after idle save_settings
+		}
+		::led::push_all_stored
+	}
+
+	# --- page layout ----------------------------------------------------------
+	# Uses the Insight skin's native styles (insight_back_box grey frame,
+	# insight_front_box white card, insight_ok rounded button) so the page
+	# matches the look of settings_3 / calibrate / descale_prepare.
+
+	# Outer grey frame + subtle shadow lines (matches other Insight sub-pages)
+	dui add canvas_item rect led_picker 10 190 2550 1430 -style insight_back_box
+	dui add canvas_item line led_picker 14 188 2552 189 -style insight_back_box_shadow
+	dui add canvas_item line led_picker 2551 188 2552 1426 -style insight_back_box_shadow
+
+	# Content split into two white cards. Left card holds the wheel and the
+	# Editing toggle; right card holds the Target toggle, the swatch previews,
+	# and the Quick colours row. Brightness spans the bottom of the left card.
+	dui add canvas_item rect led_picker 22 210 1270 1410 -style insight_front_box
+	dui add canvas_item rect led_picker 1290 210 2536 1410 -style insight_front_box
+
+	# Top-bar tabs — all four tabs rendered in the unselected grey, since the
+	# picker is a sub-page and not actually one of the top-level tabs. Taps
+	# on the top bar call picker_exit first so the user can escape without
+	# using the Back button.
+	add_de1_text "led_picker" $pos_preset_label 100 -text [translate "PRESETS"] -font $settings_tab_font -fill "#7f879a" -anchor "center"
+	add_de1_variable "led_picker" $pos_profile_label 80 -text "" -font $settings_tab_font -fill "#7f879a" -anchor "center" -justify "center" -textvariable {[setting_profile_type_to_text]}
+	add_de1_variable "led_picker" $pos_profile_label 130 -text "" -font Helv_7 -fill "#7f879a" -anchor "center" -justify "center" -textvariable {[wrapped_profile_title]}
+	add_de1_text "led_picker" $pos_machine_label 100 -text [translate "MACHINE"] -font $settings_tab_font -fill "#7f879a" -anchor "center"
+	add_de1_text "led_picker" $pos_app_label 100 -text [translate "APP"] -font $settings_tab_font -fill "#7f879a" -anchor "center"
+
+	add_de1_button "led_picker" {::led::picker_exit; after 500 update_de1_explanation_chart; say [translate {settings}] $::settings(sound_button_in); set_next_page off "settings_1"; page_show off; set ::settings(active_settings_tab) "settings_1"; set_profiles_scrollbar_dimensions} 0 0 641 188
+	add_de1_button "led_picker" {::led::picker_exit; show_profile_editor {}} 642 0 1277 188
+	add_de1_button "led_picker" {::led::picker_exit; say [translate {settings}] $::settings(sound_button_in); set_next_page off settings_3; page_show settings_3; scheduler_feature_hide_show_refresh; set ::settings(active_settings_tab) "settings_3"} 1278 0 1904 188
+	add_de1_button "led_picker" {::led::picker_exit; say [translate {settings}] $::settings(sound_button_in); set_next_page off settings_4; page_show settings_4; set ::settings(active_settings_tab) "settings_4"; set_ble_scrollbar_dimensions; set_ble_scale_scrollbar_dimensions} 1905 0 2560 188
+
+	# ---- left card -----------------------------------------------------------
+	# Section header above the wheel
+	add_de1_text "led_picker" 60 260 -text [translate "Colour wheel"] -font Helv_10_bold -fill "#7f879a" -anchor "nw"
+
+	# Editing toggle (Awake | Sleep) inside the left card
+	add_de1_text "led_picker" 60 340 -text [translate "Editing"] -font Helv_8_bold -fill "#7f879a" -anchor "nw"
+	set ::led::toggle_item(edit_awake) [add_de1_text "led_picker" 260 410 -text [translate "Awake"] -font Helv_10_bold -fill $::led::_sel_fill -anchor "center" -justify "center"]
+	set ::led::toggle_item(edit_sleep) [add_de1_text "led_picker" 500 410 -text [translate "Sleep"] -font Helv_10_bold -fill $::led::_unsel_fill -anchor "center" -justify "center"]
+	set ::led::edit_underline [dui add canvas_item rect led_picker 190 455 330 470 -fill "#2d3046" -outline ""]
+	add_de1_button "led_picker" {::led::set_editing awake} 150 370 370 460
+	add_de1_button "led_picker" {::led::set_editing sleep} 390 370 610 460
+
+	# Colour wheel image + drag bindings. The bitmap is built lazily in
+	# picker_enter and attached here via .can itemconfigure.
+	set ::led::wheel_canvas_item [dui add canvas_item image led_picker $::led::wheel_cx $::led::wheel_cy -anchor center]
+	.can bind $::led::wheel_canvas_item <ButtonPress-1>   {::led::on_wheel_input %x %y 0}
+	.can bind $::led::wheel_canvas_item <B1-Motion>       {::led::on_wheel_input %x %y 0}
+	.can bind $::led::wheel_canvas_item <ButtonRelease-1> {::led::on_wheel_input %x %y 1}
+
+	# Puck ring on top of the wheel. White outline stays visible on most
+	# hues; on the white centre it blends but the user always knows they
+	# tapped somewhere neutral.
+	set ::led::puck_item [dui add canvas_item oval led_picker \
+		[expr {$::led::wheel_cx - 28}] [expr {$::led::wheel_cy - 28}] \
+		[expr {$::led::wheel_cx + 28}] [expr {$::led::wheel_cy + 28}] \
+		-outline "#FFFFFF" -width 4 -fill ""]
+
+	# Brightness slider at the bottom of the left card
+	add_de1_text "led_picker" 60 1220 -text [translate "Brightness"] -font Helv_8_bold -fill "#7f879a" -anchor "nw"
+	add_de1_variable "led_picker" 1220 1220 -font Helv_8_bold -fill "#7f879a" -anchor "ne" -textvariable {$::led::brightness%}
+	add_de1_widget "led_picker" scale 60 1280 {} -from 0 -to 100 -background #FFFFFF -borderwidth 0 -bigincrement 1 -showvalue 0 -resolution 1 -length [rescale_x_skin 1170] -width [rescale_y_skin 115] -variable ::led::brightness -font Helv_10_bold -sliderlength [rescale_x_skin 125] -relief flat -orient horizontal -foreground #FFFFFF -troughcolor $slider_trough_color -highlightthickness 0 -command {::led::on_brightness_change}
+
+	# ---- right card ----------------------------------------------------------
+	# Target toggle at the top of the right card
+	add_de1_text "led_picker" 1320 260 -text [translate "Preview"] -font Helv_10_bold -fill "#7f879a" -anchor "nw"
+
+	add_de1_text "led_picker" 1320 340 -text [translate "Target"] -font Helv_8_bold -fill "#7f879a" -anchor "nw"
+	set ::led::toggle_item(tgt_front) [add_de1_text "led_picker" 1520 410 -text [translate "Front"] -font Helv_10_bold -fill $::led::_unsel_fill -anchor "center" -justify "center"]
+	set ::led::toggle_item(tgt_rear)  [add_de1_text "led_picker" 1760 410 -text [translate "Rear"]  -font Helv_10_bold -fill $::led::_unsel_fill -anchor "center" -justify "center"]
+	set ::led::toggle_item(tgt_both)  [add_de1_text "led_picker" 2000 410 -text [translate "Both"]  -font Helv_10_bold -fill $::led::_sel_fill   -anchor "center" -justify "center"]
+	set ::led::target_underline [dui add canvas_item rect led_picker 1930 455 2070 470 -fill "#2d3046" -outline ""]
+	add_de1_button "led_picker" {::led::set_target front} 1420 370 1620 460
+	add_de1_button "led_picker" {::led::set_target rear}  1660 370 1860 460
+	add_de1_button "led_picker" {::led::set_target both}  1900 370 2100 460
+	add_de1_text "led_picker" 1720 495 -text [translate "Both: front and rear together"] -font Helv_7 -fill "#7f879a" -anchor "center"
+
+	# Active-pair highlight — blue outline around the two swatches for the
+	# currently-edited state. Moved by _update_toggle_visuals.
+	set ::led::active_pair_box [dui add canvas_item rect led_picker 1480 705 2260 915 -fill "" -outline "#4e85f4" -width 4]
+
+	# Awake preview
+	add_de1_text "led_picker" 1500 605 -text [translate "Awake"] -font Helv_10_bold -fill "#2d3046" -anchor "nw"
+	add_de1_text "led_picker" 1520 680 -text [translate "Front"] -font Helv_7 -fill "#7f879a" -anchor "nw"
+	add_de1_text "led_picker" 1930 680 -text [translate "Rear"]  -font Helv_7 -fill "#7f879a" -anchor "nw"
+	set ::led::swatch_item(awake_front) [dui add canvas_item rect led_picker 1500 720 1840 900 -fill "#191919" -outline "#8c8d96" -width 2]
+	set ::led::swatch_item(awake_rear)  [dui add canvas_item rect led_picker 1900 720 2240 900 -fill "#191919" -outline "#8c8d96" -width 2]
+	set ::led::off_indicator(awake_front) [add_de1_text "led_picker" 1670 810 -text "" -font Helv_10_bold -fill "#FFFFFF" -anchor "center"]
+	set ::led::off_indicator(awake_rear)  [add_de1_text "led_picker" 2070 810 -text "" -font Helv_10_bold -fill "#FFFFFF" -anchor "center"]
+
+	# Sleep preview
+	add_de1_text "led_picker" 1500 975 -text [translate "Sleep"] -font Helv_10_bold -fill "#2d3046" -anchor "nw"
+	add_de1_text "led_picker" 1520 1050 -text [translate "Front"] -font Helv_7 -fill "#7f879a" -anchor "nw"
+	add_de1_text "led_picker" 1930 1050 -text [translate "Rear"]  -font Helv_7 -fill "#7f879a" -anchor "nw"
+	set ::led::swatch_item(sleep_front) [dui add canvas_item rect led_picker 1500 1090 1840 1270 -fill "#000000" -outline "#8c8d96" -width 2]
+	set ::led::swatch_item(sleep_rear)  [dui add canvas_item rect led_picker 1900 1090 2240 1270 -fill "#000000" -outline "#8c8d96" -width 2]
+	set ::led::off_indicator(sleep_front) [add_de1_text "led_picker" 1670 1180 -text "" -font Helv_10_bold -fill "#FFFFFF" -anchor "center"]
+	set ::led::off_indicator(sleep_rear)  [add_de1_text "led_picker" 2070 1180 -text "" -font Helv_10_bold -fill "#FFFFFF" -anchor "center"]
+
+	# Quick colours row at the bottom of the right card
+	add_de1_text "led_picker" 1320 1305 -text [translate "Quick colours"] -font Helv_8_bold -fill "#7f879a" -anchor "nw"
+	proc ::led::_build_preset_row {} {
+		set i 0
+		foreach phex $::led::presets {
+			set x [expr {1330 + $i * 195}]
+			dui add canvas_item rect led_picker $x 1345 [expr {$x + 170}] 1395 -fill $phex -outline "#8c8d96" -width 2
+			add_de1_button "led_picker" [list ::led::apply_preset $phex] $x 1345 [expr {$x + 170}] 1395
+			incr i
+		}
+	}
+	::led::_build_preset_row
+
+	# Back button — native insight_ok rounded button, centred below the cards.
+	dui add dbutton led_picker 1040 1460 -style insight_ok -tap_pad 20 \
+		-label [translate "Back to Machine settings"] \
+		-command {
+			say [translate {Back}] $::settings(sound_button_in)
+			::led::picker_exit
+			page_to_show_when_off settings_3
+		}
+
+	# Single entry-point for opening the picker: initialises state before
+	# the page is shown. Called from the settings_3 "Lighting" button.
+	proc ::led::open_picker {} {
+		say [translate {Lighting}] $::settings(sound_button_in)
+		::led::picker_enter
+		page_to_show_when_off led_picker
+	}
+} ;# end is_bengle_model

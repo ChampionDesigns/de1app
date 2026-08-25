@@ -294,6 +294,11 @@ array set ::settings {
 	logfile "log.txt"
 	firmware_sha {}
 	water_refill_point 5
+	led_front_awake_colour "#191919"
+	led_rear_awake_colour "#191919"
+	led_front_sleep_colour "#000000"
+	led_rear_sleep_colour "#000000"
+	led_target_mode "both"
 	max_steam_pressure 3
 	mmr_enabled 0
 	insight_skin_show_embedded_profile 0
