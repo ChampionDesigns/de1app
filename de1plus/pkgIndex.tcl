@@ -32,6 +32,8 @@ package ifneeded de1_shot 2.0 [list source [file join "./" shot.tcl]]
 package ifneeded de1_de1 1.4 [list source [file join "./" de1_de1.tcl]]
 package ifneeded de1_device_scale 1.5 [list source [file join "./" device_scale.tcl]]
 
+package ifneeded de1_scale_calibration 1.0 [list source [file join "./" scale_calibration.tcl]]
+
 package ifneeded de1_history_viewer 1.1 [list source [file join "./" history_viewer.tcl]]
 package ifneeded de1_metadata 1.0 [list source [file join "./" metadata.tcl]]
 package ifneeded de1_profiler 1.0 [list source [file join "./" profiler.tcl]]

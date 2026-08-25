@@ -6,6 +6,7 @@ package require de1_logging 1.1
 package require de1_plugins 1.0
 package require de1_dui 1.0
 package require de1_history_viewer 1.1
+package require de1_scale_calibration 1.0
 
 ###
 ### ::gui namespace defined after globals

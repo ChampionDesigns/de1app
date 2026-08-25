@@ -2190,7 +2190,7 @@ set calibration_row_spacing 115
 
 
 # (re)calibration page
-add_de1_text "calibrate calibrate2 calibrate3" 1280 290 -text [translate "Calibrate"] -font Helv_20_bold -width [rescale_x_skin 2400] -fill "#444444" -anchor "center" -justify "center" 
+add_de1_text "calibrate calibrate2 calibrate3 calibrate4" 1280 290 -text [translate "Calibrate"] -font Helv_20_bold -width [rescale_x_skin 2400] -fill "#444444" -anchor "center" -justify "center" 
 
 	#add_de1_text "calibrate" 2520 1510 -text [subst {\[ [translate "Page 1 of 3"] \]}] -font Helv_10_bold -fill "#666666" -anchor "ne"
 	#add_de1_text "calibrate2" 2520 1510 -text [subst {\[ [translate "Page 2 of 3"] \]}] -font Helv_10_bold -fill "#666666" -anchor "ne"
@@ -2198,6 +2198,8 @@ add_de1_text "calibrate calibrate2 calibrate3" 1280 290 -text [translate "Calibr
 
 	dui add dbutton "calibrate" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_2 -label [subst {[translate "Page 1"] >}]
 	dui add dbutton "calibrate2" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_3 -label [subst {[translate "Page 2"] >}]
+	# Page 5 = calibrate4 = Scale Calibration; loops back to page 1 (calibrate).
+	dui add dbutton "calibrate4" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate -label [subst {[translate "Page 5"] >}]
 	dui add dbutton "calibrate3" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_3_next -label [subst {[translate "Page 3"] >}]
 
 proc show_page_calibrate_3_next {} {
@@ -2352,8 +2354,14 @@ if {[is_bengle_model]} {
 	# (Scale Calibration, page 5). The label numbering here matches the
 	# pattern set by the other calibrate pages: the button on page N says
 	# "Page N >" and takes you to page N+1.
-	dui add dbutton "cupwarmer" 2050 1460 -style insight_ok -anchor nw -command {say [translate {Done}] $::settings(sound_button_in); page_to_show_when_off calibrate} -label [subst {[translate "Page 4"] >}]
+	dui add dbutton "cupwarmer" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_4 -label [subst {[translate "Page 4"] >}]
 } ;# end is_bengle_model
+
+proc show_page_calibrate_4 {} {
+	say [translate {Done}] $::settings(sound_button_in)
+	::scale_cal::enter_page
+	page_to_show_when_off calibrate4
+}
 
 proc show_page_calibrate {} {
 	say [translate {Done}] $::settings(sound_button_in)
@@ -2481,14 +2489,59 @@ proc send_refill_kit_override_from_gui {args} {
 		}
 
 
-	add_de1_text "calibrate calibrate2 calibrate3" 1280 1310 -text [translate "Ok"] -font Helv_10_bold -fill "#fAfBff" -anchor "center"
-		add_de1_button "calibrate calibrate2 calibrate3" {say [translate {Done}] $::settings(sound_button_in); 
+	###############################################################################################
+	# Calibrate page 4: Scale Calibration (Bengle only)
+	###############################################################################################
+
+	add_de1_text "calibrate4" 1280 370 -text [translate "Scale Calibration"] -font Helv_10_bold -fill "#7f879a" -anchor "center" -justify "center"
+
+	# Step indicator: "Step N of 7: Title"
+	add_de1_variable "calibrate4" 1280 440 -text "" -font Helv_9_bold -fill "#444444" -anchor "center" -justify "center" -textvariable {[translate "Step $::scale_cal::step of 7: [::scale_cal::step_title]"]}
+
+	# Status / instruction text
+	add_de1_variable "calibrate4" 1280 550 -text "" -font Helv_8 -fill "#7f879a" -anchor "center" -justify "center" -width 1800 -textvariable {[translate $::scale_cal::status_text]}
+
+	# Progress bar area (shown during active measurement steps 2,3,4)
+	add_de1_variable "calibrate4" 1280 700 -text "" -font Helv_15_bold -fill "#4e85f4" -anchor "center" -justify "center" -textvariable {[if {$::scale_cal::busy} {return "$::scale_cal::progress_pct%"} else {return ""}]}
+
+	# Verification display — large weight reading (step 7 only)
+	add_de1_variable "calibrate4" 1280 680 -text "" -font Helv_20_bold -fill "#444444" -anchor "center" -justify "center" -textvariable {[if {$::scale_cal::step == 7} {return $::scale_cal::weight_display} else {return ""}]}
+
+	# Verification error line (step 7 only)
+	add_de1_variable "calibrate4" 1280 780 -text "" -font Helv_9_bold -fill "#7f879a" -anchor "center" -justify "center" -textvariable {[if {$::scale_cal::step == 7} {return "Expected: ${::scale_cal::cal_weight}g  Error: $::scale_cal::weight_error"} else {return ""}]}
+
+	# Main action button — "Done, Next" for steps 1,5 or "Start" for steps 2,3,4
+	add_de1_variable "calibrate4" 1280 900 -text "" -font Helv_10_bold -fill "#4e85f4" -anchor "center" -textvariable {[if {$::scale_cal::step == 7} {return ""} elseif {$::scale_cal::busy} {return ""} elseif {[::scale_cal::step_needs_done]} {return "\[ [translate {Done, Next}] \]"} elseif {[::scale_cal::step_needs_start]} {return "\[ [translate {Start}] \]"} else {return "\[ [translate {Next}] \]"}]}
+	add_de1_button "calibrate4" {::scale_cal::action_button_pressed} 880 860 1680 960 ""
+
+	# Retry button (shown after error)
+	add_de1_variable "calibrate4" 1280 1000 -text "" -font Helv_8_bold -fill "#F44336" -anchor "center" -textvariable {[if {$::scale_cal::fw_step == 6 && !$::scale_cal::busy} {return "\[ [translate {Retry}] \]"} else {return ""}]}
+	add_de1_button "calibrate4" {if {$::scale_cal::fw_step == 6} {::scale_cal::retry}} 880 960 1680 1060 ""
+
+	# Recalibrate button (step 7 only)
+	add_de1_variable "calibrate4" 700 1100 -text "" -font Helv_8_bold -fill "#4e85f4" -anchor "center" -textvariable {[if {$::scale_cal::step == 7} {return "\[ [translate {Recalibrate}] \]"} else {return ""}]}
+	add_de1_button "calibrate4" {if {$::scale_cal::step == 7} {::scale_cal::recalibrate}} 400 1060 1000 1160 ""
+
+	# "Looks Good" button (step 7 only) — exits calibration
+	add_de1_variable "calibrate4" 1860 1100 -text "" -font Helv_8_bold -fill "#4CAF50" -anchor "center" -textvariable {[if {$::scale_cal::step == 7} {return "\[ [translate {Looks Good}] \]"} else {return ""}]}
+	add_de1_button "calibrate4" {if {$::scale_cal::step == 7} {say [translate {Done}] $::settings(sound_button_in); ::scale_cal::abort_if_running; save_settings; set_next_page off settings_3; page_show settings_3}} 1560 1060 2160 1160 ""
+
+	# Calibration weight entry — user can type any weight value
+	add_de1_text "calibrate4" 1080 1170 -text [translate "Calibration weight (g):"] -font Helv_7_bold -fill "#7f879a" -anchor "ne"
+	add_de1_widget "calibrate4" entry 1100 1155 {
+		bind $widget <Return> { ::scale_cal::validate_weight; hide_android_keyboard }
+		bind $widget <Leave> { ::scale_cal::validate_weight; hide_android_keyboard }
+	} -width [expr {int(6 * $::globals(entry_length_multiplier))}] -font Helv_8 -borderwidth 1 -bg #FFFFFF -foreground #4e85f4 -textvariable ::scale_cal::cal_weight_entry -relief flat -highlightthickness 1 -highlightcolor #000000
+
+	add_de1_text "calibrate calibrate2 calibrate3 calibrate4" 1280 1310 -text [translate "Ok"] -font Helv_10_bold -fill "#fAfBff" -anchor "center"
+		add_de1_button "calibrate calibrate2 calibrate3 calibrate4" {say [translate {Done}] $::settings(sound_button_in); 
 		if {[ifexists ::calibration_disabled_fahrenheit] == 1} {
 			set ::settings(enable_fahrenheit) 1
 			unset -nocomplain ::calibration_disabled_fahrenheit
 			msg "Calibration re-enabled Fahrenheit"
 		}
 
+		::scale_cal::abort_if_running
 		save_settings; set_next_page off settings_3; 
 		set_heater_tweaks;
 		page_show settings_3;} 980 1210 1580 1410 ""

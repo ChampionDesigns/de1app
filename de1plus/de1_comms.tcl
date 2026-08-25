@@ -2,6 +2,7 @@ package provide de1_comms 1.1
 
 package require de1_bluetooth
 package require de1_logging 1.2
+package require de1_scale_calibration 1.0
 package require lambda
 
 ### Globals
@@ -491,6 +492,18 @@ proc de1_event_handler { command_name value {update_received 0}} {
 			::comms::msg -INFO "MMRead: cupwarmer_temp: '$mmr_val'"
 			set ::de1(cupwarmer_temp) $mmr_val
 
+		} elseif {$mmr_id == "803884"} {
+			# ScaleCalState — packed U32: Step(31:24) DetectedCell(23:20)
+			# SubState(19:16) SecondsRemaining(15:8) Status(7:0)
+			set raw [ifexists arr2(Data0)]
+			::comms::msg -INFO "MMRead: ScaleCalState raw=$raw"
+			::scale_cal::on_state_read $raw
+
+		} elseif {$mmr_id == "803888"} {
+			# ScaleCalWeight read-back (value * 10 = grams * 10)
+			set raw [ifexists arr2(Data0)]
+			::comms::msg -INFO "MMRead: ScaleCalWeight raw=$raw"
+			set ::scale_cal::cal_weight_readback $raw
 		} else {
 		    ::comms::msg -INFO "MMR read (undecoded): '[::logging::format_mmr $value]'"
 		}

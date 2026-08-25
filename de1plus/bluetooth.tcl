@@ -2966,6 +2966,17 @@ proc de1_ble_handler { event data } {
 							} elseif {$mmr_id == "80385C"} {
 								::bt::msg -INFO "MMR read: steam_highflow_start: '$mmr_val'"
 								set ::de1(refill_kit_detected) $mmr_val
+							} elseif {$mmr_id == "803884"} {
+								# ScaleCalState — packed U32: Step(31:24) DetectedCell(23:20)
+								# SubState(19:16) SecondsRemaining(15:8) Status(7:0)
+								set raw [ifexists arr2(Data0)]
+								::bt::msg -INFO "MMR read: ScaleCalState raw=$raw"
+								::scale_cal::on_state_read $raw
+							} elseif {$mmr_id == "803888"} {
+								# ScaleCalWeight read-back (grams * 10)
+								set raw [ifexists arr2(Data0)]
+								::bt::msg -INFO "MMR read: ScaleCalWeight raw=$raw"
+								set ::scale_cal::cal_weight_readback $raw
 							} else {
 							    ::bt::msg -ERROR "Uknown type of direct MMR read" \
 								    [::logging::format_mmr $value]
