@@ -375,6 +375,16 @@ proc de1_event_handler { command_name value {update_received 0}} {
 			# dupe copy, of what we receive via firmware so we can NOT let them change it if we did receive it via BLE
 			set ::de1(sn) $sn
 
+		} elseif {$mmr_id == "803890"} {
+			# FrontLEDColor. Diagnostic only — app settings are source-of-truth.
+			set led_int [ifexists arr2(Data0)]
+			::comms::msg -INFO "MMRead: FrontLEDColor: [::led::int_to_hex $led_int] (raw $led_int)"
+
+		} elseif {$mmr_id == "803894"} {
+			# RearLEDColor. Diagnostic only.
+			set led_int [ifexists arr2(Data0)]
+			::comms::msg -INFO "MMRead: RearLEDColor: [::led::int_to_hex $led_int] (raw $led_int)"
+
 		} elseif {$mmr_id == "80385C"} {
 			::comms::msg -NOTICE "MMRead: get_refill_kit_present: '$mmr_val'"
 
@@ -646,6 +656,14 @@ proc de1_disconnect_handler { handle } {
 	}
 
 	set ::de1(device_handle) 0
+
+	# Invalidate the LED write-dedup cache — if the machine is power-cycled
+	# or externally reset while we're disconnected, its MMRs may come back
+	# with different values. Forcing the next push to actually write avoids
+	# leaving the hardware in a stale state that matches our cache.
+	if {[info exists ::led::_last_written]} {
+		array set ::led::_last_written {front "" rear ""}
+	}
 
 
 	catch {
@@ -1749,3 +1767,160 @@ proc is_bengle_model {} {
 	# is_bengle_model gates.
 	return [expr {[ifexists ::de1(ble_protocol_version) 1] >= 2}]
 }
+
+
+########################################
+# LED strip colour control (Bengle only)
+#
+# Stored colours (persistent, firmware switches automatically on sleep/wake):
+#   FrontLEDAwake  0x803898   RearLEDAwake  0x80389C
+#   FrontLEDSleep  0x8038A0   RearLEDSleep  0x8038A4
+#
+# Live/preview colours (transient, for picker real-time feedback):
+#   FrontLEDColor  0x803890   RearLEDColor  0x803894
+########################################
+
+namespace eval ::led {
+	# ephemeral UI state for the picker page
+	variable editing_state  "awake"   ;# "awake" or "sleep" — which stored colour is being edited
+	variable picker_active  0         ;# 1 while the led_picker page is open (live preview mode)
+	# Per-strip last-written colour cache. Used to dedupe MMR writes.
+	variable _last_written
+	array set _last_written {front "" rear ""}
+}
+
+proc ::led::hex_to_int {hex} {
+	set hex [string trimleft $hex "#"]
+	if {[string length $hex] != 6} { return 0 }
+	scan $hex %x result
+	return $result
+}
+
+proc ::led::int_to_hex {val} {
+	return [format "#%06X" [expr {$val & 0xFFFFFF}]]
+}
+
+# HSV → "#RRGGBB". h: 0-360 (normalised), s: 0-1, v: 0-1
+proc ::led::hsv_to_hex {h s v} {
+	# Normalise h into [0, 360) so negative / out-of-range inputs don't
+	# land in the wrong hexant via the switch's default branch.
+	set h [expr {fmod($h, 360.0)}]
+	if {$h < 0} { set h [expr {$h + 360.0}] }
+	if {$s <= 0.0} {
+		set r $v; set g $v; set b $v
+	} else {
+		set hh [expr {$h / 60.0}]
+		set i  [expr {int(floor($hh))}]
+		set f  [expr {$hh - $i}]
+		set p  [expr {$v * (1.0 - $s)}]
+		set q  [expr {$v * (1.0 - $s * $f)}]
+		set t  [expr {$v * (1.0 - $s * (1.0 - $f))}]
+		switch -- $i {
+			0 { set r $v; set g $t; set b $p }
+			1 { set r $q; set g $v; set b $p }
+			2 { set r $p; set g $v; set b $t }
+			3 { set r $p; set g $q; set b $v }
+			4 { set r $t; set g $p; set b $v }
+			default { set r $v; set g $p; set b $q }
+		}
+	}
+	return [format "#%02X%02X%02X" \
+		[expr {int(round($r * 255))}] \
+		[expr {int(round($g * 255))}] \
+		[expr {int(round($b * 255))}]]
+}
+
+# "#RRGGBB" → {h s v}
+proc ::led::hex_to_hsv {hex} {
+	set hex [string trimleft $hex "#"]
+	if {[string length $hex] != 6} { return {0 0 0} }
+	scan $hex "%2x%2x%2x" ri gi bi
+	set r [expr {$ri / 255.0}]
+	set g [expr {$gi / 255.0}]
+	set b [expr {$bi / 255.0}]
+	set mx [expr {max($r, max($g, $b))}]
+	set mn [expr {min($r, min($g, $b))}]
+	set d  [expr {$mx - $mn}]
+	set v  $mx
+	set s  [expr {$mx <= 0 ? 0 : $d / $mx}]
+	if {$d <= 0} {
+		set h 0
+	} elseif {$mx == $r} {
+		set h [expr {60.0 * fmod((($g - $b) / $d), 6.0)}]
+	} elseif {$mx == $g} {
+		set h [expr {60.0 * ((($b - $r) / $d) + 2.0)}]
+	} else {
+		set h [expr {60.0 * ((($r - $g) / $d) + 4.0)}]
+	}
+	if {$h < 0} { set h [expr {$h + 360.0}] }
+	return [list $h $s $v]
+}
+
+# Write one strip's colour to the machine.
+# strip: "front" | "rear" ; hex: "#RRGGBB"
+# Writes to the live/preview registers (FrontLEDColor / RearLEDColor).
+proc ::led::write_strip {strip hex} {
+	if {![is_bengle_model]} { return }
+	switch -- $strip {
+		"front" { set addr "803890" }
+		"rear"  { set addr "803894" }
+		default { return }
+	}
+	if {![::led::_validate_hex $hex]} { return }
+	# Dedupe — skip the MMR write if this strip already has this colour.
+	if {[string equal -nocase $::led::_last_written($strip) $hex]} {
+		return
+	}
+	set ::led::_last_written($strip) $hex
+	set val [::led::hex_to_int $hex]
+	mmr_write "led_${strip} $hex" $addr "04" [long32_to_little_endian_hex $val]
+}
+
+# Write a stored awake/sleep colour to the firmware's persistent registers.
+# The firmware applies these automatically on sleep/wake transitions.
+# state: "awake" | "sleep" ; strip: "front" | "rear" ; hex: "#RRGGBB"
+proc ::led::write_stored {state strip hex} {
+	if {![is_bengle_model]} { return }
+	switch -- "${state}_${strip}" {
+		"awake_front" { set addr "803898" }
+		"awake_rear"  { set addr "80389C" }
+		"sleep_front" { set addr "8038A0" }
+		"sleep_rear"  { set addr "8038A4" }
+		default { return }
+	}
+	if {![::led::_validate_hex $hex]} { return }
+	set val [::led::hex_to_int $hex]
+	mmr_write "led_${state}_${strip} $hex" $addr "04" [long32_to_little_endian_hex $val]
+}
+
+proc ::led::_validate_hex {hex} {
+	set stripped [string trimleft $hex "#"]
+	if {[string length $stripped] != 6 || ![regexp {^[0-9A-Fa-f]{6}$} $stripped]} {
+		::comms::msg -WARNING "::led: bad hex '$hex', skipping"
+		return 0
+	}
+	return 1
+}
+
+# Write to one strip or both, per target mode.
+# target: "front" | "rear" | "both" ; hex: "#RRGGBB"
+proc ::led::write_target {target hex} {
+	switch -- $target {
+		"front" { ::led::write_strip front $hex }
+		"rear"  { ::led::write_strip rear  $hex }
+		"both"  { ::led::write_strip front $hex; ::led::write_strip rear $hex }
+	}
+}
+
+# Push all 4 stored colours to the firmware's persistent registers.
+# The firmware applies the correct pair automatically on sleep/wake.
+# Called on connect and when the picker saves changes.
+proc ::led::push_all_stored {} {
+	if {![is_bengle_model]} { return }
+	::led::write_stored awake front $::settings(led_front_awake_colour)
+	::led::write_stored awake rear  $::settings(led_rear_awake_colour)
+	::led::write_stored sleep front $::settings(led_front_sleep_colour)
+	::led::write_stored sleep rear  $::settings(led_rear_sleep_colour)
+}
+
+# No state-change listener needed — firmware switches LEDs autonomously.

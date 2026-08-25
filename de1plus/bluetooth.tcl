@@ -2394,6 +2394,12 @@ proc later_new_de1_connection_setup {} {
 	after 9000 de1_enable_temp_notifications
 	after 11000 de1_enable_state_notifications
 
+	# Push stored LED colours back to the machine after state is known.
+	# Sync all 4 stored LED colours to firmware on connect. The firmware
+	# persists them and switches automatically on sleep/wake, but we push
+	# on connect to reconcile any app-side changes made while disconnected.
+	after 12000 ::led::push_all_stored
+
 }
 
 proc de1_ble {action command_name {data ""}} {
