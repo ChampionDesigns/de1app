@@ -153,6 +153,8 @@ array set ::de1 {
 	scale_timestamp 0
 	scale_weight_rate 0
 	scale_weight_rate_raw 0
+	integrated_scale_flow 0
+	integrated_scale_weight 0
 	final_water_weight 0
 	voltage 110
 	has_catering_kit 0

@@ -3476,6 +3476,18 @@ namespace eval ::gui::update {
 						espresso_weight append [round_to_two_digits $::de1(scale_weight)]
 						espresso_weight_chartable append [round_to_two_digits [expr {0.10 * $::de1(scale_weight)}]]
 
+						# Bengle integrated-scale series: recorded side-by-side with
+						# the external-BLE-scale data so noise/reliability can be
+						# compared. Only populated on v2 — on v1 (DE1) the vars stay
+						# at 0 and the Insight skin hides the chart lines.
+						if {[::de1::packet::use_ble_v2]} {
+							set _iw [ifexists ::de1(integrated_scale_weight) 0]
+							set _if [ifexists ::de1(integrated_scale_flow) 0]
+							espresso_weight_integrated append [round_to_two_digits $_iw]
+							espresso_weight_integrated_chartable append [round_to_two_digits [expr {0.10 * $_iw}]]
+							espresso_flow_weight_integrated append [round_to_two_digits $_if]
+						}
+
 						espresso_pressure append [round_to_two_digits $GroupPressure]
 						espresso_flow append [round_to_two_digits $GroupFlow]
 						espresso_flow_2x append [round_to_two_digits [expr {2.0 * $GroupFlow}]]

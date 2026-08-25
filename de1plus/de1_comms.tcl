@@ -1132,6 +1132,35 @@ proc mmr_write { note address length value} {
 	userdata_append "$note" [list de1_comm write "WriteToMMR" $data] 1
 }
 
+# Bengle-only: target weight at which the machine auto-ends the shot using
+# its integrated scale. 0 disables. Value persists to disk in the firmware,
+# so we always write on shot start to keep it aligned with the app setting.
+proc set_end_of_shot_weight {weight_grams} {
+	if {![::de1::packet::use_ble_v2]} { return }
+
+	if {$weight_grams eq "" || ![string is double -strict $weight_grams] || $weight_grams < 0} {
+		set weight_grams 0
+	}
+	# MMR value = grams * 100; firmware clamps to 0..1_000_000 (10 kg).
+	set scaled [expr {int(round($weight_grams * 100))}]
+	if {$scaled < 0}        { set scaled 0 }
+	if {$scaled > 1000000}  { set scaled 1000000 }
+
+	::comms::msg -NOTICE "set_end_of_shot_weight '${weight_grams}g' (raw=${scaled})"
+	remove_matching_ble_queue_entries {^MMR set_end_of_shot_weight}
+	mmr_write "set_end_of_shot_weight ${weight_grams}g" "803864" "04" [long32_to_little_endian_hex $scaled]
+}
+
+# Bengle integrated-scale instant tare (ScaleTare, 0x0080388C). Lives here
+# rather than in the calibration wizard so the ordinary scale tare path can
+# reach it without loading the wizard. Matches tareIntegratedScale in
+# decentespresso/decaid, which writes the same value to the same register.
+proc set_bengle_scale_tare {} {
+	if {![::de1::packet::use_ble_v2]} { return }
+	::comms::msg -NOTICE set_bengle_scale_tare
+	mmr_write "ScaleTare" "80388C" "04" [long32_to_little_endian_hex 1]
+}
+
 proc set_tank_temperature_threshold {temp} {
 	::comms::msg -NOTICE set_tank_temperature_threshold "'$temp'"
 
@@ -1570,6 +1599,18 @@ proc de1_send_shot_frames { {override {}} } {
 	} else {
 		set_tank_temperature_threshold 0
 	}
+
+	# Bengle integrated-scale stop-at-weight. Each profile carries its own
+	# final_desired_shot_weight[_advanced]; push it to MMR 0x00803864 every
+	# time we upload frames so the machine-side target stays aligned with
+	# the profile currently on the app. Writing 0 when the profile has no
+	# target clears any value left persisted on disk by a prior profile.
+	if {$::settings(settings_profile_type) == "settings_2c"} {
+		set _saw_target [ifexists ::settings(final_desired_shot_weight_advanced) 0]
+	} else {
+		set _saw_target [ifexists ::settings(final_desired_shot_weight) 0]
+	}
+	set_end_of_shot_weight $_saw_target
 
 	userdata_append "Confirm that all shot frames were correctly sent"  [list confirm_de1_send_shot_frames_worked [lindex $parts 1]] 1
 	return

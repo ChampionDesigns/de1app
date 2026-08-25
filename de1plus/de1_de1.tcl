@@ -609,6 +609,35 @@ namespace eval ::de1::state::update {
 		}
 
 
+		# Bengle ShotSample v2 only: integrated-scale fields.
+		# Always stored on their own names for dual-trace charting.
+		if {[info exists ShotSample(GFlow)]} {
+			set ::de1(integrated_scale_flow) $ShotSample(GFlow)
+		}
+		if {[info exists ShotSample(Weight)]} {
+			set ::de1(integrated_scale_weight) $ShotSample(Weight)
+		}
+		# Feed the integrated scale through the SAME pipeline every BLE
+		# scale uses, rather than writing that pipeline's output variables
+		# directly. process_weight_update owns the weight history, the
+		# filtered weight and flow estimates, the scale_stop_at_half_shot
+		# two-cup scaling, tare-completion detection, the watchdog, the
+		# app-side stop-at-weight check and the drink-weight recording.
+		# Assigning ::de1(scale_weight) here instead would skip all of it.
+		#
+		# Skipped when an external BLE scale is connected -- that scale is
+		# already driving the same pipeline and must keep priority.
+		#
+		# NOTE: the pipeline derives flow from the weight history, so the
+		# firmware's own gravimetric GFlow is NOT used for
+		# ::de1(scale_weight_rate). GFlow is kept on
+		# ::de1(integrated_scale_flow) above for the comparison chart
+		# series. Switching the app to the firmware estimate is a separate
+		# change and needs a bench comparison first.
+		if {[info exists ShotSample(Weight)] && $::de1(scale_device_handle) == 0} {
+			::device::scale::process_weight_update $ShotSample(Weight) $update_received
+		}
+
 
 
 		# TODO: Determine if excessive change in SampleTime should invalidate all deltas
