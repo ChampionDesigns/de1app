@@ -1730,8 +1730,8 @@ proc scheduler_feature_hide_show_refresh {  } {
 #add_de1_widget "settings_2c" checkbutton 1538 830 {} -text [translate "4: Move on if..."] -padx 0 -pady 0 -indicatoron true  -font Helv_9_bold -anchor nw -foreground #7f879a -activeforeground #7f879a -variable ::current_adv_step(exit_if)  -borderwidth 0  -highlightthickness 0  -command save_current_adv_shot_step -selectcolor #f9f9f9 -activebackground #f9f9f9 -bg #f9f9f9 -relief flat 
 # scheduled power up/down
 add_de1_text "settings_3" 180 1134 -justify left -anchor "nw" -font $optionfont -text [translate "Keep hot"]  -fill "#4e85f4" -width [rescale_x_skin 1000] 
-dui add dtoggle "settings_3" 50 1140 -height 50 -width 100 -anchor nw -variable ::settings(scheduler_enable) -command scheduler_feature_hide_show_refresh 
-add_de1_button "settings_3" { set ::settings(scheduler_enable) [expr {! $::settings(scheduler_enable)}]; scheduler_feature_hide_show_refresh } 50 1140 500 1190
+dui add dtoggle "settings_3" 50 1140 -height 50 -width 100 -anchor nw -variable ::settings(scheduler_enable) -command { scheduler_feature_hide_show_refresh; set_alarms_for_de1_wake_sleep }
+add_de1_button "settings_3" { set ::settings(scheduler_enable) [expr {! $::settings(scheduler_enable)}]; scheduler_feature_hide_show_refresh; set_alarms_for_de1_wake_sleep } 50 1140 500 1190
 scheduler_feature_hide_show_refresh
 
 
@@ -2194,9 +2194,164 @@ add_de1_text "calibrate calibrate2 calibrate3" 1280 290 -text [translate "Calibr
 	#add_de1_text "calibrate2" 2520 1510 -text [subst {\[ [translate "Page 2 of 3"] \]}] -font Helv_10_bold -fill "#666666" -anchor "ne"
 	#add_de1_text "calibrate3" 2520 1510 -text [subst {\[ [translate "Page 3 of 3"] \]}] -font Helv_10_bold -fill "#666666" -anchor "ne"
 
-	dui add dbutton "calibrate" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_2 -label [subst {[translate "Page 1 of 3"] >}]
-	dui add dbutton "calibrate2" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_3 -label [subst {[translate "Page 2 of 3"] >}]
-	dui add dbutton "calibrate3" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate -label [subst {[translate "Page 3 of 3"] >}]
+	dui add dbutton "calibrate" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_2 -label [subst {[translate "Page 1"] >}]
+	dui add dbutton "calibrate2" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_3 -label [subst {[translate "Page 2"] >}]
+	dui add dbutton "calibrate3" 2050 1460 -style insight_ok -anchor nw -command show_page_calibrate_3_next -label [subst {[translate "Page 3"] >}]
+
+proc show_page_calibrate_3_next {} {
+	say [translate {Done}] $::settings(sound_button_in)
+	if {[is_bengle_model]} {
+		# Bengle adds a Cup Warmer page after page 3.
+		page_to_show_when_off cupwarmer
+	} else {
+		set_heater_tweaks
+		page_to_show_when_off calibrate
+	}
+}
+
+if {[is_bengle_model]} {
+	########################################
+	# Cup warmer sub-page (Bengle only)
+	# Lives in the Calibration workflow as Page 4 of 5 (between calibrate3
+	# flow). Navigation in and out is via the
+	# "Page N >" button on the bottom right, matching the other calibrate
+	# pages.
+	#
+	# Firmware side (addresses per the firmware's MMR.def):
+	#   MatSetPoint       (0x00803874) - RWD, persisted, °C
+	#   CupWarmerMode     (0x008038AC) - RW, NOT persisted (0 on every boot)
+	#   MatHeaterDrivePct (0x008038B4) - R, 0-100 live drive
+	#   MatTempFault      (0x008038B8) - R, 0=OK / 1=OpenOrShort
+	#   MatPreheatEnable  (0x008038D0) - RWD, persisted
+	#   MatPreheatLeadMin (0x008038D4) - RWD, persisted, minutes
+	# The firmware gates the heater on API state: it runs only in
+	# Idle/SchedIdle, never in Sleep. Pre-warm timing is the firmware's too --
+	# with MatPreheatEnable set it starts the mat MatPreheatLeadMin minutes
+	# before a scheduled wake, with no tablet connected.
+	########################################
+
+	# Pushes the current UI state to firmware + persists settings.tdb.
+	# Throttled so a slider drag doesn't flood the BLE queue.
+	namespace eval ::cupwarmer {}
+	set ::cupwarmer::_commit_after ""
+	proc ::cupwarmer::_commit {} {
+		set ::cupwarmer::_commit_after ""
+		set_cupwarmer_temperature $::settings(cupwarmer_temp)
+		set_cupwarmer_mode $::settings(cupwarmer_enable)
+		# Pre-warm timing lives in the firmware (MatPreheatEnable /
+		# MatPreheatLeadMin), so the toggle and the lead slider must reach the
+		# machine, not only be saved locally.
+		set_cupwarmer_preheat [ifexists ::settings(cupwarmer_prewarm_enable) 0] \
+			[ifexists ::settings(cupwarmer_prewarm_minutes) 30]
+		set_alarms_for_de1_wake_sleep
+		after idle save_settings
+	}
+	proc ::cupwarmer::_request_commit {} {
+		if {$::cupwarmer::_commit_after ne ""} {
+			after cancel $::cupwarmer::_commit_after
+		}
+		set ::cupwarmer::_commit_after [after 250 ::cupwarmer::_commit]
+	}
+
+	proc ::cupwarmer::toggle_enable {} {
+		set ::settings(cupwarmer_enable) [expr {!$::settings(cupwarmer_enable)}]
+		::cupwarmer::_request_commit
+	}
+
+	proc ::cupwarmer::toggle_prewarm {} {
+		set ::settings(cupwarmer_prewarm_enable) [expr {!$::settings(cupwarmer_prewarm_enable)}]
+		::cupwarmer::_request_commit
+	}
+
+	proc ::cupwarmer::status_text {} {
+		set fault [ifexists ::de1(mat_temp_fault) 0]
+		if {$fault == 1} { return [translate "NTC disconnected — warmer disabled"] }
+		if {[ifexists ::settings(cupwarmer_enable) 0] != 1} {
+			return [translate "Warmer is off"]
+		}
+		set pct [ifexists ::de1(mat_heater_drive) 0]
+		if {$pct > 0} {
+			return "[translate "Heating"] — ${pct}%"
+		}
+		return [translate "At target"]
+	}
+
+	proc ::cupwarmer::prewarm_preview {} {
+		if {[ifexists ::settings(scheduler_enable) 0] != 1} {
+			return [translate "Enable the wake schedule first"]
+		}
+		if {[ifexists ::settings(cupwarmer_prewarm_enable) 0] != 1} {
+			return ""
+		}
+		set mins [ifexists ::settings(cupwarmer_prewarm_minutes) 0]
+		set wake_at [next_alarm_time $::settings(scheduler_wake)]
+		set prewarm_at [expr {$wake_at - 60 * $mins}]
+		return "[translate "Heater turns on at"] [time_format $prewarm_at]"
+	}
+
+	# --- Page registration + layout -------------------------------------------
+	# Shares settings_message.png background with the other calibrate pages
+	# so the cupwarmer page blends into the workflow.
+	add_de1_page "cupwarmer" "settings_message.png" "default"
+
+	# Matches the calibrate-page title style.
+	add_de1_text "cupwarmer" 1280 290 -text [translate "Cup Warmer"] -font Helv_20_bold -width 1200 -fill "#444444" -anchor "center" -justify "center"
+
+	# Two white cards: left = main control, right = schedule + status.
+	dui add canvas_item rect cupwarmer 60 400 1260 1400 -style insight_front_box
+	dui add canvas_item rect cupwarmer 1300 400 2500 1400 -style insight_front_box
+
+	# ------------- Left card: enable + target temperature --------------------
+	add_de1_text "cupwarmer" 100 440 -text [translate "Cup Warmer"] -font Helv_15_bold -fill "#2d3046" -anchor "nw"
+	add_de1_variable "cupwarmer" 100 510 -text "" -font Helv_9 -fill "#7f879a" -anchor "nw" -width [rescale_y_skin 1100] -textvariable {[::cupwarmer::status_text]}
+
+	# Enable toggle. The button is drawn on top of the dtoggle so it catches
+	# all taps in the overlapping area; the dtoggle exists purely for the
+	# visual. Keep it -command-less so we don't have two handlers on the
+	# same click. The dtoggle's -variable trace still repaints when
+	# toggle_enable flips the setting, so the visual stays in sync.
+	add_de1_text "cupwarmer" 100 610 -text [translate "Warmer on"] -font Helv_10_bold -fill "#4e85f4" -anchor "nw"
+	dui add dtoggle "cupwarmer" 540 620 -height 60 -width 120 -anchor nw -variable ::settings(cupwarmer_enable)
+	add_de1_button "cupwarmer" {::cupwarmer::toggle_enable} 540 610 720 690
+
+	# Target temperature section
+	add_de1_text "cupwarmer" 100 780 -text [translate "Target temperature"] -font Helv_10_bold -fill "#7f879a" -anchor "nw"
+	add_de1_variable "cupwarmer" 100 860 -text "" -font Helv_20_bold -fill "#2d3046" -anchor "nw" -textvariable {[format "%d °C" [round_to_integer $::settings(cupwarmer_temp)]]}
+
+	add_de1_widget "cupwarmer" scale 100 1050 {} -from 20 -to 80 -background #e4d1c1 -borderwidth 1 -bigincrement 5 -showvalue 0 -resolution 1 -length [rescale_x_skin 1100] -width [rescale_y_skin 135] -variable ::settings(cupwarmer_temp) -font Helv_10_bold -sliderlength [rescale_x_skin 125] -relief flat -orient horizontal -foreground #FFFFFF -troughcolor "#d9cfbf" -borderwidth 0 -highlightthickness 0 -command {::cupwarmer::_request_commit; list}
+
+	add_de1_text "cupwarmer" 100 1200 -text [translate "20 °C"] -font Helv_7 -fill "#7f879a" -anchor "nw"
+	add_de1_text "cupwarmer" 1200 1200 -text [translate "80 °C"] -font Helv_7 -fill "#7f879a" -anchor "ne"
+
+	add_de1_variable "cupwarmer" 100 1290 -text "" -font Helv_8 -fill "#7f879a" -anchor "nw" -width [rescale_y_skin 1100] -justify "left" -textvariable {[if {[ifexists ::de1(mat_temp_fault) 0] == 1} { return [translate "⚠ NTC sensor disconnected. Check the J7 probe."] } else { return [translate "Cups warm to target while the machine is in Idle. The warmer turns off when the machine is asleep, pulling a shot, steaming, or dispensing hot water."] }]}
+
+	# ------------- Right card: pre-warm schedule -----------------------------
+	add_de1_text "cupwarmer" 1340 440 -text [translate "Pre-warm on schedule"] -font Helv_15_bold -fill "#2d3046" -anchor "nw"
+	add_de1_variable "cupwarmer" 1340 510 -text "" -font Helv_8 -fill "#7f879a" -anchor "nw" -width [rescale_y_skin 1100] -justify "left" -textvariable {[if {[ifexists ::settings(scheduler_enable) 0] == 1} { return [translate "Turns the warmer on automatically a few minutes before the daily wake-up time, so the cups are hot when you are."] } else { return [translate "The daily wake-up schedule is currently disabled. Enable it on the Settings tab to use this feature."] }]}
+
+	# Pre-warm enable toggle.
+	add_de1_text "cupwarmer" 1340 650 -text [translate "Pre-warm cups before wake"] -font Helv_10_bold -fill "#4e85f4" -anchor "nw"
+	dui add dtoggle "cupwarmer" 2340 650 -height 60 -width 120 -anchor nw -variable ::settings(cupwarmer_prewarm_enable)
+	add_de1_button "cupwarmer" {::cupwarmer::toggle_prewarm} 2340 640 2490 720
+
+	# Minutes-before-wake slider
+	add_de1_text "cupwarmer" 1340 800 -text [translate "Start heater before wake"] -font Helv_10_bold -fill "#7f879a" -anchor "nw"
+	add_de1_variable "cupwarmer" 1340 880 -text "" -font Helv_20_bold -fill "#2d3046" -anchor "nw" -textvariable {[format "%d [translate "min"]" [round_to_integer $::settings(cupwarmer_prewarm_minutes)]]}
+
+	add_de1_widget "cupwarmer" scale 1340 1070 {} -from 0 -to 120 -background #e4d1c1 -borderwidth 1 -bigincrement 5 -showvalue 0 -resolution 5 -length [rescale_x_skin 1100] -width [rescale_y_skin 135] -variable ::settings(cupwarmer_prewarm_minutes) -font Helv_10_bold -sliderlength [rescale_x_skin 125] -relief flat -orient horizontal -foreground #FFFFFF -troughcolor "#d9cfbf" -borderwidth 0 -highlightthickness 0 -command {::cupwarmer::_request_commit; list}
+
+	add_de1_text "cupwarmer" 1340 1220 -text [translate "0 min"] -font Helv_7 -fill "#7f879a" -anchor "nw"
+	add_de1_text "cupwarmer" 2440 1220 -text [translate "2 h"] -font Helv_7 -fill "#7f879a" -anchor "ne"
+
+	add_de1_variable "cupwarmer" 1340 1310 -text "" -font Helv_8 -fill "#4e85f4" -anchor "nw" -width [rescale_y_skin 1100] -justify "left" -textvariable {[::cupwarmer::prewarm_preview]}
+
+	# "Page 4 >" advance button — lives at the same coordinates as the
+	# calibrate pages so the navigation feels continuous.
+	# (Scale Calibration, page 5). The label numbering here matches the
+	# pattern set by the other calibrate pages: the button on page N says
+	# "Page N >" and takes you to page N+1.
+	dui add dbutton "cupwarmer" 2050 1460 -style insight_ok -anchor nw -command {say [translate {Done}] $::settings(sound_button_in); page_to_show_when_off calibrate} -label [subst {[translate "Page 4"] >}]
+} ;# end is_bengle_model
 
 proc show_page_calibrate {} {
 	say [translate {Done}] $::settings(sound_button_in)
@@ -2508,3 +2663,11 @@ proc flush_log_loop {} {
 
 #after 2 show_settings decent_login
 #after 2 show_settings email_support
+
+# Arm the wake / prewarm timers once on app start so a tablet reboot mid-day
+# still fires the scheduled wake (and the cup-warmer pre-warm) correctly. The
+# previous version only rearmed when scheduler_wake naturally fired or when
+# the user hit OK on the settings pages (exit_settings_pages at line 40). Use
+# `after idle` to defer until the event loop is running, so this works no
+# matter the source-order of vars.tcl.
+after idle set_alarms_for_de1_wake_sleep
