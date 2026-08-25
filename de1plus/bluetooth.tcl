@@ -2363,6 +2363,23 @@ proc later_new_de1_connection_setup {} {
 	#set_feature_flags 1
 
 	set_heater_tweaks
+	# Push the machine's autonomous inactivity-sleep timeout so it self-sleeps
+	# even when the tablet is off/disconnected. Reuses the tablet's existing
+	# "return to sleep after" (screen_saver_delay) value, in minutes.
+	set_sleep_timeout_minutes $::settings(screen_saver_delay)
+
+	# Phase 2: sync the firmware wall-clock (and re-arm periodic re-sync) and push
+	# the weekly wake schedule, so the machine wakes/keeps-warm on schedule and
+	# self-sleeps off-schedule even with no tablet connected.
+	machine_clock_resync
+	set_wake_schedule
+
+	# Cup-warmer pre-warm is firmware-side and flash-persisted; push the app's
+	# setting so a change made while disconnected reaches the machine.
+	set_cupwarmer_preheat [ifexists ::settings(cupwarmer_prewarm_enable) 0] \
+		[ifexists ::settings(cupwarmer_prewarm_minutes) 30]
+	get_cupwarmer_status
+
 	get_refill_kit_present
 	get_sn
 

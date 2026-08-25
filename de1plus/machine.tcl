@@ -241,6 +241,9 @@ array set ::settings {
 	steam_two_tap_stop 0
 	ble_debug 0
 	cupwarmer_temp 70
+	cupwarmer_enable 0
+	cupwarmer_prewarm_enable 0
+	cupwarmer_prewarm_minutes 30
 	tank_desired_water_temperature 0
 	screen_size_height {}
 	log_enabled True
