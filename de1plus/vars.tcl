@@ -1365,6 +1365,18 @@ proc steamtemp_text {{integer 0}} {
 	return [return_temperature_measurement [steamtemp] $integer]
 }
 
+proc milktemp {} {
+	return [ifexists ::de1(milk_temperature)]
+}
+
+proc milktemp_text {{integer 0}} {
+	set t [milktemp]
+	if {$t == "" || $t == 0} {
+		return ""
+	}
+	return [return_temperature_measurement $t $integer]
+}
+
 proc pressure_text {} {
 	if {$::de1(language_rtl) == 1} {
 		return [subst {[translate "bar"] [commify [round_to_one_digits [pressure]]]}]
